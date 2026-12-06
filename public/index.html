@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hookgraph – live Claude Code flow</title>
+<style>
+  :root {
+    --bg: #0e1015;
+    --panel: #151821;
+    --panel-2: #1b1f2a;
+    --line: #262b38;
+    --text: #e6e8ee;
+    --muted: #8a91a3;
+    --session: #94a3b8;
+    --prompt: #60a5fa;
+    --skill: #c084fc;
+    --agent: #f59e0b;
+    --tool: #5eead4;
+    --mcp: #34d399;
+    --ok: #4ade80;
+    --err: #f87171;
+    --wait: #fb923c;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+  body { display: grid; grid-template-rows: 52px 1fr; grid-template-columns: 260px 1fr 340px; height: 100vh; overflow: hidden; }
+  body.no-details { grid-template-columns: 260px 1fr 0; }
+
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; padding: 0 16px;
+    border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 14px; font-weight: 650; margin: 0; letter-spacing: .2px; display: flex; align-items: center; gap: 8px; }
+  .logo { width: 18px; height: 18px; border-radius: 5px; background: conic-gradient(from 200deg, var(--skill), var(--agent), var(--tool), var(--prompt), var(--skill)); }
+  .conn { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 0 rgba(74,222,128,.6); animation: ping 1.6s infinite; }
+  .dot.off { background: var(--err); }
+  @keyframes ping { 0% { box-shadow: 0 0 0 0 rgba(74,222,128,.55); } 100% { box-shadow: 0 0 0 8px rgba(74,222,128,0); } }
+  .stats { display: flex; gap: 6px; margin-left: 8px; }
+  .stat { padding: 3px 9px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .stat b { color: var(--text); font-weight: 600; }
+  .spacer { flex: 1; }
+  .toggle { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; cursor: pointer; user-select: none; white-space: nowrap; }
+  .toggle input { accent-color: var(--skill); }
+  button { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 7px;
+    padding: 5px 10px; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  button:hover { border-color: #3a4152; }
+  button.danger:hover { border-color: var(--err); color: var(--err); }
+
+  aside { background: var(--panel); border-right: 1px solid var(--line); overflow: auto; }
+  aside h2, #details h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 14px 14px 8px; font-weight: 600; }
+  .session { margin: 4px 8px; padding: 9px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+  .session:hover { background: var(--panel-2); }
+  .session.active { background: var(--panel-2); border-color: var(--line); }
+  .session .t { display: flex; align-items: center; gap: 7px; font-weight: 600; overflow: hidden; }
+  .session .t span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .session .m { color: var(--muted); font-size: 11.5px; margin-top: 3px; padding-left: 15px; }
+  .empty-list { color: var(--muted); padding: 6px 14px; font-size: 12px; }
+
+  main { position: relative; overflow: hidden; background:
+    radial-gradient(circle at 1px 1px, #1d212c 1px, transparent 0) 0 0 / 22px 22px; }
+  svg#canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  svg#canvas.dragging { cursor: grabbing; }
+  .empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--muted); pointer-events: none; }
+  .empty div { max-width: 420px; }
+  .empty b { color: var(--text); display: block; font-size: 15px; margin-bottom: 6px; }
+  .empty code { font-family: var(--mono); background: var(--panel-2); padding: 2px 6px; border-radius: 5px; color: var(--text); }
+
+  .legend { position: absolute; left: 14px; bottom: 12px; display: flex; gap: 12px; color: var(--muted); font-size: 11.5px;
+    background: rgba(21,24,33,.85); border: 1px solid var(--line); padding: 6px 10px; border-radius: 8px; }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+
+  /* Knoten */
+  .node { cursor: pointer; }
+  .node .card { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; }
+  .node:hover .card { stroke: #475066; }
+  .node.selected .card { stroke: var(--text); stroke-width: 1.6; }
+  .node .bar { }
+  .node .title { fill: var(--text); font-weight: 600; font-size: 12.5px; }
+  .node .sub { fill: var(--muted); font-size: 11px; }
+  .node .kind { font-size: 9.5px; font-weight: 700; letter-spacing: .7px; }
+  .node .count { fill: var(--bg); font-size: 10.5px; font-weight: 700; }
+  .node.running .glow { animation: glow 1.4s ease-in-out infinite; }
+  .node.new { animation: pop .45s ease-out; }
+  @keyframes glow { 0%,100% { opacity: .15; } 50% { opacity: .55; } }
+  @keyframes pop { from { opacity: 0; } to { opacity: 1; } }
+  .edge { fill: none; stroke: #343a4a; stroke-width: 1.6; }
+  .edge.running { stroke-dasharray: 6 5; animation: flow .7s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -11; } }
+  .spin { transform-box: fill-box; transform-origin: center; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Details */
+  #details { background: var(--panel); border-left: 1px solid var(--line); overflow: auto; }
+  body.no-details #details { display: none; }
+  .d-head { padding: 14px; border-bottom: 1px solid var(--line); }
+  .d-head .k { font-size: 10px; font-weight: 700; letter-spacing: .8px; }
+  .d-head .n { font-size: 15px; font-weight: 650; margin-top: 3px; word-break: break-word; }
+  .d-row { display: flex; justify-content: space-between; padding: 6px 14px; color: var(--muted); font-size: 12px; }
+  .d-row b { color: var(--text); font-weight: 500; text-align: right; max-width: 210px; word-break: break-all; }
+  pre { margin: 0 14px 12px; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+    font: 11.5px/1.45 var(--mono); color: #cdd3df; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
+  .close { float: right; border: none; background: none; color: var(--muted); font-size: 16px; padding: 0 2px; }
+  .list-item { margin: 0 14px 6px; padding: 7px 9px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px;
+    font: 11.5px/1.4 var(--mono); color: #cdd3df; cursor: pointer; word-break: break-all; }
+  .list-item:hover { border-color: #475066; }
+</style>
+</head>
+<body class="no-details">
+<header>
+  <h1><span class="logo"></span>hookgraph</h1>
+  <span class="conn"><span class="dot" id="connDot"></span><span id="connText">connecting …</span></span>
+  <div class="stats" id="stats"></div>
+  <div class="spacer"></div>
+  <label class="toggle"><input type="checkbox" id="optTools" checked> Tool calls</label>
+  <label class="toggle"><input type="checkbox" id="optGroup" checked> Group repeated tools</label>
+  <label class="toggle"><input type="checkbox" id="optFollow" checked> Follow live</label>
+  <button id="btnFit">Fit</button>
+  <button id="btnClear" class="danger">Clear history</button>
+</header>
+
+<aside>
+  <h2>Sessions</h2>
+  <div id="sessions"></div>
+</aside>
+
+<main>
+  <svg id="canvas"><defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4a5163"/>
+    </marker>
+  </defs><g id="viewport"><g id="edges"></g><g id="nodes"></g></g></svg>
+  <div class="empty" id="empty"><div>
+    <b>No activity yet</b>
+    Start a Claude Code session (hooks installed?) or play the demo:<br><br>
+    <code>npm run demo</code>
+  </div></div>
+  <div class="legend">
+    <span><i style="background:var(--prompt)"></i>Prompt</span>
+    <span><i style="background:var(--skill)"></i>Skill</span>
+    <span><i style="background:var(--agent)"></i>Subagent</span>
+    <span><i style="background:var(--tool)"></i>Tool</span>
+    <span><i style="background:var(--mcp)"></i>MCP</span>
+  </div>
+</main>
+
+<section id="details"></section>
+
+<script>
+// ───────────────────────── State ─────────────────────────
+const KIND = {
+  session: { label: 'SESSION', color: '#94a3b8' },
+  prompt:  { label: 'PROMPT',  color: '#60a5fa' },
+  skill:   { label: 'SKILL',   color: '#c084fc' },
+  agent:   { label: 'SUBAGENT',color: '#f59e0b' },
+  tool:    { label: 'TOOL',    color: '#5eead4' },
+  mcp:     { label: 'MCP',     color: '#34d399' },
+};
+const NODE_W = 220, NODE_H = 58, COL = 280, ROW = 74;
+
+let sessions = new Map();     // session_id -> session
+let order = [];               // session ids in order of appearance
+let currentSession = null;
+let selectedKey = null;
+let seenSeq = new Set();
+let lastNewKey = null;
+let uid = 0;
+const freshKeys = new Set();
+
+function newSession(id, ev) {
+  const root = mkNode('session', baseName(ev.cwd) || 'Session', shortId(id));
+  root.data = { session_id: id, cwd: ev.cwd };
+  const s = {
+    id, root, cwd: ev.cwd, start: ev._ts, last: ev._ts, events: 0,
+    nodes: new Map([[root.id, root]]),
+    byToolUse: new Map(),
+    main: { anchor: root, skill: null, prompt: null },
+    agentCtx: new Map(),      // agentNode.id -> ctx
+    openAgents: [],           // running agent nodes
+    agentIdMap: new Map(),    // agent_id -> agentNode
+  };
+  sessions.set(id, s);
+  order.push(id);
+  if (!currentSession) currentSession = id;
+  return s;
+}
+
+function mkNode(type, label, sub) {
+  return { id: 'n' + (++uid), type, label, sub: sub || '', status: 'running', children: [], parent: null,
+           start: null, end: null, data: {} };
+}
+function addChild(s, parent, node, ts) {
+  node.parent = parent; node.start = ts;
+  parent.children.push(node);
+  s.nodes.set(node.id, node);
+  freshKeys.add(node.id);
+  lastNewKey = node.id;
+  return node;
+}
+function finish(node, ts, status = 'done') {
+  if (!node) return;
+  if (node.status === 'running' || node.status === 'waiting' || status === 'error') {
+    node.status = status; node.end = ts;
+  }
+}
+
+const baseName = (p) => (p || '').split(/[\\/]/).filter(Boolean).pop();
+const shortId = (id) => (id || '').slice(0, 8);
+const clip = (t, n) => { t = String(t ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
+
+function toolMeta(name, input) {
+  input = input || {};
+  if (name === 'Skill') return { type: 'skill', label: input.skill || input.command || input.name || 'Skill', sub: clip(input.args || '', 40) };
+  if (name === 'Task' || name === 'Agent')
+    return { type: 'agent', label: input.subagent_type || 'Subagent', sub: clip(input.description || input.prompt || '', 42) };
+  if (name && name.startsWith('mcp__')) {
+    const [, server, ...rest] = name.split('__');
+    return { type: 'mcp', label: rest.join('__') || name, sub: server };
+  }
+  const sub =
+    input.file_path ? baseName(input.file_path) :
+    input.command ? input.command :
+    input.pattern ? input.pattern :
+    input.url ? input.url :
+    input.query ? input.query :
+    input.description || '';
+  return { type: 'tool', label: name || 'Tool', sub: clip(sub, 40) };
+}
+
+// Which context (main agent or a subagent) does this event belong to?
+function ctxFor(s, ev) {
+  if (ev.agent_id) {
+    let a = s.agentIdMap.get(ev.agent_id);
+    if (!a) a = bindAgentId(s, ev.agent_id, ev.agent_type);
+    if (a) return s.agentCtx.get(a.id);
+  }
+  // Subagents cannot spawn subagents → Agent tool calls always belong to the main agent
+  if (ev.tool_name === 'Task' || ev.tool_name === 'Agent') return s.main;
+  if (s.openAgents.length) return s.agentCtx.get(s.openAgents[s.openAgents.length - 1].id);
+  return s.main;
+}
+function bindAgentId(s, agentId, agentType) {
+  const free = s.openAgents.filter((a) => !a.data.agent_id);
+  const a = free.find((x) => agentType && x.label === agentType) || free[0];
+  if (a) { a.data.agent_id = agentId; s.agentIdMap.set(agentId, a); }
+  return a;
+}
+
+// ───────────────────────── Event processing ─────────────────────────
+function processEvent(ev) {
+  if (ev._seq != null) { if (seenSeq.has(ev._seq)) return; seenSeq.add(ev._seq); }
+  const sid = ev.session_id || 'unbekannt';
+  const s = sessions.get(sid) || newSession(sid, ev);
+  const ts = ev._ts || Date.now();
+  s.last = ts; s.events++;
+  if (!s.cwd && ev.cwd) { s.cwd = ev.cwd; s.root.label = baseName(ev.cwd); }
+  const name = ev.hook_event_name;
+
+  switch (name) {
+    case 'SessionStart':
+      s.root.status = 'running'; s.root.start = s.root.start || ts;
+      s.root.sub = `${shortId(sid)} · ${ev.source || 'start'}`;
+      break;
+
+    case 'UserPromptSubmit': {
+      if (s.main.prompt) finish(s.main.prompt, ts);
+      const p = addChild(s, s.root, mkNode('prompt', clip(ev.prompt || 'Prompt', 60), ''), ts);
+      p.data = { prompt: ev.prompt };
+      s.main.prompt = p; s.main.anchor = p; s.main.skill = null;
+      s.root.status = 'running';
+      break;
+    }
+
+    case 'PreToolUse': {
+      const ctx = ctxFor(s, ev);
+      const meta = toolMeta(ev.tool_name, ev.tool_input);
+      // A new skill replaces the previous one (sibling, not nested)
+      const parent = meta.type === 'skill' ? ctx.anchor : (ctx.skill || ctx.anchor);
+      const n = addChild(s, parent, mkNode(meta.type, meta.label, meta.sub), ts);
+      n.data = { tool_name: ev.tool_name, tool_input: ev.tool_input, tool_use_id: ev.tool_use_id };
+      if (ev.tool_use_id) s.byToolUse.set(ev.tool_use_id, n);
+      if (ctx.prompt && ctx.prompt.status === 'waiting') ctx.prompt.status = 'running';
+      if (meta.type === 'skill') ctx.skill = n;
+      if (meta.type === 'agent') {
+        s.openAgents.push(n);
+        s.agentCtx.set(n.id, { anchor: n, skill: null, prompt: null });
+      }
+      break;
+    }
+
+    case 'PostToolUse':
+    case 'PostToolUseFailure': {
+      let n = ev.tool_use_id && s.byToolUse.get(ev.tool_use_id);
+      if (!n) { // fallback: latest running node with the same tool
+        n = [...s.nodes.values()].reverse().find((x) => x.status === 'running' && x.data.tool_name === ev.tool_name);
+      }
+      if (!n) break;
+      const failed = name === 'PostToolUseFailure' || (ev.tool_response && /"is_error"\s*:\s*true/.test(String(ev.tool_response)));
+      n.data.tool_response = ev.tool_response ?? ev.error;
+      finish(n, ts, failed ? 'error' : 'done');
+      if (n.type === 'agent') {
+        s.openAgents = s.openAgents.filter((a) => a !== n);
+      }
+      break;
+    }
+
+    case 'SubagentStart':
+      if (ev.agent_id && !s.agentIdMap.has(ev.agent_id)) bindAgentId(s, ev.agent_id, ev.agent_type);
+      break;
+
+    case 'SubagentStop': {
+      let a = ev.agent_id && s.agentIdMap.get(ev.agent_id);
+      if (!a && s.openAgents.length) a = s.openAgents[0];
+      if (a) { finish(a, ts); s.openAgents = s.openAgents.filter((x) => x !== a); }
+      break;
+    }
+
+    case 'Notification':
+      if (s.main.prompt && s.main.prompt.status === 'running') {
+        s.main.prompt.status = 'waiting';
+        s.main.prompt.data.notification = ev.message;
+      }
+      break;
+
+    case 'Stop':
+      if (s.main.prompt) finish(s.main.prompt, ts);
+      // close dangling nodes (e.g. interrupted tools)
+      for (const x of s.nodes.values()) if (x.type !== 'session' && x.status === 'running' && !s.openAgents.includes(x)) finish(x, ts);
+      s.root.status = 'idle';
+      break;
+
+    case 'SessionEnd':
+      for (const x of s.nodes.values()) if (x.status === 'running' || x.status === 'waiting') finish(x, ts);
+      s.root.status = 'done'; s.root.end = ts;
+      break;
+  }
+}
+
+// ───────────────────────── Layout ─────────────────────────
+function visibleTree(node) {
+  const showTools = $('#optTools').checked;
+  const group = $('#optGroup').checked;
+  let kids = node.children;
+  if (!showTools) {
+    kids = kids.filter((c) => c.type !== 'tool' && c.type !== 'mcp');
+  }
+  const out = [];
+  for (const c of kids) {
+    const isLeafTool = (c.type === 'tool' || c.type === 'mcp') && c.children.length === 0;
+    const prev = out[out.length - 1];
+    if (group && isLeafTool && prev && prev.group && prev.label === c.label && prev.type === c.type) {
+      prev.members.push(c);
+      continue;
+    }
+    if (group && isLeafTool) {
+      out.push({ group: true, id: 'g' + c.id, type: c.type, label: c.label, members: [c], kids: [] });
+    } else {
+      out.push({ node: c, id: c.id, kids: null });
+    }
+  }
+  // turn single-member groups back into normal nodes
+  return out.map((v) => v.group && v.members.length === 1 ? { node: v.members[0], id: v.members[0].id } : v);
+}
+
+function layout(root) {
+  const items = [];
+  let nextRow = 0;
+  function walk(entry, depth) {
+    const kids = entry.group ? [] : visibleTree(entry.node);
+    const childPos = kids.map((k) => walk(k, depth + 1));
+    let y;
+    if (childPos.length) y = (childPos[0] + childPos[childPos.length - 1]) / 2;
+    else y = nextRow++ * ROW;
+    const hiddenTools = entry.group ? 0 : (!$('#optTools').checked
+      ? entry.node.children.filter((c) => c.type === 'tool' || c.type === 'mcp').length : 0);
+    items.push({ entry, x: depth * COL, y, depth, kids: kids.map((k) => k.id), hiddenTools });
+    return y;
+  }
+  walk({ node: root, id: root.id }, 0);
+  return items;
+}
+
+// ───────────────────────── Rendering ─────────────────────────
+const $ = (q) => document.querySelector(q);
+const svgNS = 'http://www.w3.org/2000/svg';
+const view = { x: 40, y: 60, k: 1 };
+let lastItems = [];
+let renderQueued = false;
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(svgNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function fmtDur(ms) {
+  if (ms == null || ms < 0) return '';
+  if (ms < 1000) return ms + ' ms';
+  if (ms < 60000) return (ms / 1000).toFixed(1) + ' s';
+  return Math.floor(ms / 60000) + ' min ' + Math.round((ms % 60000) / 1000) + ' s';
+}
+function statusOf(entry) {
+  if (!entry.group) return entry.node.status;
+  const st = entry.members.map((m) => m.status);
+  if (st.includes('running')) return 'running';
+  if (st.includes('error')) return 'error';
+  return 'done';
+}
+function durOf(entry) {
+  const ns = entry.group ? entry.members : [entry.node];
+  const start = Math.min(...ns.map((n) => n.start ?? Infinity));
+  const ends = ns.map((n) => n.end);
+  const running = ns.some((n) => n.status === 'running' || n.status === 'waiting');
+  const end = running ? Date.now() : Math.max(...ends.filter(Boolean));
+  return isFinite(start) && isFinite(end) ? end - start : null;
+}
+
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; render(); });
+}
+
+function render() {
+  renderSessions();
+  renderStats();
+  const s = sessions.get(currentSession);
+  $('#empty').style.display = s ? 'none' : 'grid';
+  const gNodes = $('#nodes'), gEdges = $('#edges');
+  gNodes.textContent = ''; gEdges.textContent = '';
+  if (!s) { lastItems = []; return; }
+
+  const items = layout(s.root);
+  lastItems = items;
+  const pos = new Map(items.map((it) => [it.entry.id, it]));
+
+  // edges
+  for (const it of items) {
+    for (const kid of it.kids) {
+      const c = pos.get(kid);
+      const x1 = it.x + NODE_W, y1 = it.y + NODE_H / 2, x2 = c.x - 4, y2 = c.y + NODE_H / 2;
+      const mx = (x1 + x2) / 2;
+      const running = statusOf(c.entry) === 'running';
+      const path = el('path', { d: `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`, class: 'edge' + (running ? ' running' : ''),
+        'marker-end': 'url(#arrow)' }, gEdges);
+      if (running) path.style.stroke = colorVar(c.entry);
+    }
+  }
+
+  // nodes
+  for (const it of items) {
+    const e = it.entry;
+    const type = e.group ? e.type : e.node.type;
+    const k = KIND[type];
+    const st = statusOf(e);
+    const g = el('g', { class: `node ${st}` + (selectedKey === e.id ? ' selected' : '') + (freshKeys.has(e.group ? e.members[e.members.length-1].id : e.id) ? ' new' : ''),
+      transform: `translate(${it.x},${it.y})` }, gNodes);
+    g.dataset.key = e.id;
+
+    if (st === 'running') el('rect', { class: 'glow', x: -4, y: -4, width: NODE_W + 8, height: NODE_H + 8, rx: 13, fill: k.color }, g);
+    el('rect', { class: 'card', width: NODE_W, height: NODE_H, rx: 10 }, g);
+    el('rect', { x: 0, y: 0, width: 4, height: NODE_H, rx: 2, fill: k.color }, g);
+
+    const kind = el('text', { class: 'kind', x: 14, y: 17, fill: k.color }, g);
+    kind.textContent = k.label;
+
+    const title = el('text', { class: 'title', x: 14, y: 34 }, g);
+    const label = e.group ? e.label : e.node.label;
+    title.textContent = clip(label, 26);
+
+    let subText = e.group ? `${e.members.length} calls` : e.node.sub;
+    const d = durOf(e);
+    if (e.node && e.node.type === 'session') subText = e.node.sub;
+    const sub = el('text', { class: 'sub', x: 14, y: 49 }, g);
+    sub.textContent = clip([subText, e.node?.type !== 'session' ? fmtDur(d) : ''].filter(Boolean).join(' · '), (e.group || it.hiddenTools) ? 29 : 34);
+
+    // status icon, top right
+    const sx = NODE_W - 16, sy = 15;
+    if (st === 'running') {
+      el('circle', { class: 'spin', cx: sx, cy: sy, r: 6, fill: 'none', stroke: k.color, 'stroke-width': 2, 'stroke-dasharray': '22 16' }, g);
+    } else if (st === 'done') {
+      el('circle', { cx: sx, cy: sy, r: 7, fill: 'rgba(74,222,128,.15)' }, g);
+      el('path', { d: `M${sx-3.2},${sy} l2.2,2.3 l4.2,-4.6`, fill: 'none', stroke: '#4ade80', 'stroke-width': 1.8, 'stroke-linecap': 'round' }, g);
+    } else if (st === 'error') {
+      el('circle', { cx: sx, cy: sy, r: 7, fill: 'rgba(248,113,113,.15)' }, g);
+      el('path', { d: `M${sx-2.6},${sy-2.6} l5.2,5.2 M${sx+2.6},${sy-2.6} l-5.2,5.2`, stroke: '#f87171', 'stroke-width': 1.8, 'stroke-linecap': 'round' }, g);
+    } else if (st === 'waiting') {
+      el('circle', { cx: sx, cy: sy, r: 5, fill: '#fb923c' }, g);
+    } else if (st === 'idle') {
+      el('circle', { cx: sx, cy: sy, r: 4.5, fill: '#8a91a3' }, g);
+    }
+
+    // count badge for grouped or hidden tools
+    const badge = e.group ? e.members.length : it.hiddenTools;
+    if (badge) {
+      const bx = NODE_W - 2, by = NODE_H - 2;
+      el('rect', { x: bx - 30, y: by - 10, width: 32, height: 18, rx: 9, fill: e.group ? k.color : '#5eead4' }, g);
+      const t = el('text', { class: 'count', x: bx - 14, y: by + 3, 'text-anchor': 'middle' }, g);
+      t.textContent = (e.group ? '×' : '+') + badge;
+    }
+
+    g.addEventListener('click', (ev) => { ev.stopPropagation(); select(e.id); });
+  }
+  freshKeys.clear();
+  applyView();
+  renderDetails();
+}
+
+function colorVar(entry) {
+  return KIND[entry.group ? entry.type : entry.node.type].color;
+}
+
+function renderSessions() {
+  const box = $('#sessions');
+  box.textContent = '';
+  if (!order.length) { box.innerHTML = '<div class="empty-list">No sessions yet.</div>'; return; }
+  for (const id of [...order].reverse()) {
+    const s = sessions.get(id);
+    const div = document.createElement('div');
+    div.className = 'session' + (id === currentSession ? ' active' : '');
+    const live = s.root.status === 'running';
+    const time = new Date(s.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const day = new Date(s.start).toLocaleDateString([], { day: '2-digit', month: '2-digit' });
+    const prompts = s.root.children.length;
+    div.innerHTML = `<div class="t"><span class="dot ${live ? 'live' : ''}"></span><span></span></div>
+      <div class="m">${day} ${time} · ${prompts} prompt${prompts === 1 ? '' : 's'} · ${s.events} events</div>`;
+    div.querySelector('.t span:last-child').textContent = s.root.label;
+    div.title = s.cwd || id;
+    div.onclick = () => { currentSession = id; selectedKey = null; render(); fit(); };
+    box.appendChild(div);
+  }
+}
+
+function renderStats() {
+  const s = sessions.get(currentSession);
+  const box = $('#stats');
+  if (!s) { box.innerHTML = ''; return; }
+  const all = [...s.nodes.values()];
+  const cnt = (t) => all.filter((n) => n.type === t).length;
+  const running = all.filter((n) => n.type === 'agent' && n.status === 'running').length;
+  box.innerHTML = `
+    <span class="stat"><b>${cnt('skill')}</b> skills</span>
+    <span class="stat"><b>${cnt('agent')}</b> agents${running ? ` · <b style="color:var(--agent)">${running}</b> running` : ''}</span>
+    <span class="stat"><b>${cnt('tool') + cnt('mcp')}</b> tool calls</span>`;
+}
+
+// ───────────────────────── Details panel ─────────────────────────
+function findEntry(key) {
+  return lastItems.find((it) => it.entry.id === key)?.entry;
+}
+function select(key) {
+  selectedKey = key;
+  document.body.classList.toggle('no-details', !key);
+  render();
+}
+function renderDetails() {
+  const box = $('#details');
+  const e = selectedKey && findEntry(selectedKey);
+  if (!e) { document.body.classList.add('no-details'); box.innerHTML = ''; return; }
+  document.body.classList.remove('no-details');
+  const type = e.group ? e.type : e.node.type;
+  const k = KIND[type];
+  const esc = (t) => String(t ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const pretty = (v) => { if (v == null) return ''; if (typeof v === 'string') { try { return JSON.stringify(JSON.parse(v), null, 2); } catch { return v; } } return JSON.stringify(v, null, 2); };
+  const stLabel = { running: 'running', done: 'done', error: 'error', waiting: 'waiting for you', idle: 'waiting for prompt' };
+
+  let html = `<div class="d-head"><button class="close" onclick="select(null)">✕</button>
+    <div class="k" style="color:${k.color}">${k.label}${e.group ? ' · GROUP' : ''}</div>
+    <div class="n">${esc(e.group ? e.label : e.node.label)}</div></div>`;
+  html += `<div class="d-row">Status <b>${stLabel[statusOf(e)] || statusOf(e)}</b></div>`;
+  html += `<div class="d-row">Duration <b>${fmtDur(durOf(e)) || '–'}</b></div>`;
+
+  if (e.group) {
+    html += `<h2>${e.members.length} calls</h2>`;
+    e.members.forEach((m) => {
+      html += `<div class="list-item" data-id="${m.id}">${esc(m.sub || m.label)} <span style="color:var(--muted)">· ${fmtDur((m.end || Date.now()) - m.start)}</span></div>`;
+    });
+  } else {
+    const n = e.node, d = n.data;
+    if (n.start) html += `<div class="d-row">Start <b>${new Date(n.start).toLocaleTimeString()}</b></div>`;
+    if (d.agent_id) html += `<div class="d-row">Agent ID <b>${esc(d.agent_id)}</b></div>`;
+    if (d.cwd) html += `<div class="d-row">Folder <b>${esc(d.cwd)}</b></div>`;
+    if (d.session_id) html += `<div class="d-row">Session <b>${esc(d.session_id)}</b></div>`;
+    if (n.children.length) html += `<div class="d-row">Children <b>${n.children.length}</b></div>`;
+    if (d.prompt) html += `<h2>Prompt</h2><pre>${esc(d.prompt)}</pre>`;
+    if (d.notification) html += `<h2>Notification</h2><pre>${esc(d.notification)}</pre>`;
+    if (d.tool_input) html += `<h2>Input</h2><pre>${esc(pretty(d.tool_input))}</pre>`;
+    if (d.tool_response) html += `<h2>Result</h2><pre>${esc(pretty(d.tool_response))}</pre>`;
+  }
+  box.innerHTML = html;
+  box.querySelectorAll('.list-item').forEach((li) => li.onclick = () => {
+    const s = sessions.get(currentSession);
+    const m = s.nodes.get(li.dataset.id);
+    if (m) { box.querySelectorAll('.list-item').forEach((x) => x.style.borderColor = ''); li.style.borderColor = '#5eead4';
+      let extra = box.querySelector('#memberDetail'); if (!extra) { extra = document.createElement('div'); extra.id = 'memberDetail'; box.appendChild(extra); }
+      extra.innerHTML = `<h2>Input</h2><pre>${esc(pretty(m.data.tool_input))}</pre>` + (m.data.tool_response ? `<h2>Result</h2><pre>${esc(pretty(m.data.tool_response))}</pre>` : ''); }
+  });
+}
+
+// ───────────────────────── Pan & Zoom ─────────────────────────
+const svg = $('#canvas');
+function applyView() {
+  $('#viewport').setAttribute('transform', `translate(${view.x},${view.y}) scale(${view.k})`);
+}
+function fit() {
+  if (!lastItems.length) return;
+  const r = svg.getBoundingClientRect();
+  const minX = Math.min(...lastItems.map((i) => i.x)), maxX = Math.max(...lastItems.map((i) => i.x)) + NODE_W;
+  const minY = Math.min(...lastItems.map((i) => i.y)), maxY = Math.max(...lastItems.map((i) => i.y)) + NODE_H;
+  const k = Math.min(1.1, (r.width - 80) / (maxX - minX), (r.height - 100) / (maxY - minY));
+  view.k = Math.max(0.25, k);
+  view.x = (r.width - (maxX - minX) * view.k) / 2 - minX * view.k;
+  view.y = (r.height - (maxY - minY) * view.k) / 2 - minY * view.k;
+  applyView();
+}
+function follow(key) {
+  const it = lastItems.find((i) => i.entry.id === key || (i.entry.group && i.entry.members.some((m) => m.id === key)));
+  if (!it) return;
+  const r = svg.getBoundingClientRect();
+  const sx = it.x * view.k + view.x, sy = it.y * view.k + view.y;
+  const margin = 60;
+  if (sx < margin || sx + NODE_W * view.k > r.width - margin || sy < margin || sy + NODE_H * view.k > r.height - margin) {
+    view.x = r.width * 0.62 - (it.x + NODE_W / 2) * view.k;
+    view.y = r.height / 2 - (it.y + NODE_H / 2) * view.k;
+    applyView();
+  }
+}
+let drag = null;
+svg.addEventListener('mousedown', (e) => { drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; svg.classList.add('dragging'); });
+window.addEventListener('mousemove', (e) => {
+  if (!drag) return;
+  view.x = drag.vx + e.clientX - drag.x; view.y = drag.vy + e.clientY - drag.y;
+  if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 4) { drag.moved = true; $('#optFollow').checked = false; }
+  applyView();
+});
+window.addEventListener('mouseup', () => { drag = null; svg.classList.remove('dragging'); });
+svg.addEventListener('click', () => { if (!drag?.moved) select(null); });
+svg.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const r = svg.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  const k2 = Math.min(2.5, Math.max(0.2, view.k * Math.exp(-e.deltaY * 0.0015)));
+  view.x = mx - (mx - view.x) * (k2 / view.k);
+  view.y = my - (my - view.y) * (k2 / view.k);
+  view.k = k2;
+  applyView();
+}, { passive: false });
+
+// ───────────────────────── Live connection ─────────────────────────
+function resetState() {
+  sessions = new Map(); order = []; currentSession = null; selectedKey = null; seenSeq = new Set(); uid = 0;
+}
+function connect() {
+  const es = new EventSource('/stream');
+  let buffer = null;
+  es.onmessage = async (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg.type === 'hello') {
+      $('#connDot').className = 'dot live'; $('#connText').textContent = 'live';
+      buffer = [];
+      const keep = currentSession;
+      const list = await fetch('/events').then((r) => r.json()).catch(() => []);
+      resetState();
+      list.forEach(processEvent);
+      buffer.forEach(processEvent);
+      buffer = null;
+      freshKeys.clear();
+      currentSession = sessions.has(keep) ? keep : order[order.length - 1] || null;
+      render(); fit();
+      return;
+    }
+    if (msg.type === 'reset') { resetState(); render(); return; }
+    if (msg.type === 'event') {
+      if (buffer) { buffer.push(msg.event); return; }
+      const before = sessions.has(msg.event.session_id);
+      processEvent(msg.event);
+      // switch to a new session automatically while following live
+      if (!before && $('#optFollow').checked) currentSession = msg.event.session_id;
+      scheduleRender();
+      if ($('#optFollow').checked && msg.event.session_id === currentSession && lastNewKey) {
+        requestAnimationFrame(() => requestAnimationFrame(() => follow(lastNewKey)));
+      }
+    }
+  };
+  es.onerror = () => { $('#connDot').className = 'dot off'; $('#connText').textContent = 'disconnected – retrying …'; };
+}
+
+// refresh running durations every second
+setInterval(() => {
+  const s = sessions.get(currentSession);
+  if (s && [...s.nodes.values()].some((n) => n.status === 'running' && n.type !== 'session')) scheduleRender();
+}, 1000);
+
+$('#optTools').onchange = () => { render(); fit(); };
+$('#optGroup').onchange = () => { render(); fit(); };
+$('#btnFit').onclick = fit;
+$('#btnClear').onclick = async () => { if (confirm('Clear the entire history?')) await fetch('/events', { method: 'DELETE' }); };
+window.addEventListener('resize', applyView);
+
+render();
+connect();
+</script>
+</body>
+</html>
