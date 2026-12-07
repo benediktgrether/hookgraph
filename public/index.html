@@ -92,6 +92,38 @@
   .spin { transform-box: fill-box; transform-origin: center; animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
+  /* Run state (header pill, toast) */
+  .runstate { display: flex; align-items: center; gap: 8px; padding: 5px 14px; border-radius: 999px; font-weight: 650; font-size: 13px; border: 1px solid transparent; white-space: nowrap; }
+  .runstate:empty, .runstate.none { display: none; }
+  .runstate.working { color: #93c5fd; background: rgba(96,165,250,.12); border-color: rgba(96,165,250,.4); }
+  .runstate.working .dot { background: #60a5fa; animation: ping 1.2s infinite; }
+  .runstate.done { color: #4ade80; background: rgba(74,222,128,.12); border-color: rgba(74,222,128,.45); }
+  .runstate.done .dot { background: #4ade80; }
+  .runstate.waiting { color: #fb923c; background: rgba(251,146,60,.12); border-color: rgba(251,146,60,.45); }
+  .runstate.waiting .dot { background: #fb923c; }
+  .runstate.idle { color: var(--muted); background: var(--panel-2); border-color: var(--line); }
+  .toasts { position: absolute; right: 16px; top: 14px; display: flex; flex-direction: column; gap: 8px; z-index: 5; }
+  .toast { background: #12261a; border: 1px solid rgba(74,222,128,.5); color: var(--text); padding: 11px 15px; border-radius: 10px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.4); min-width: 250px; cursor: pointer; animation: toastIn .3s ease-out; }
+  .toast.waiting { background: #2a1d10; border-color: rgba(251,146,60,.5); }
+  .toast b { display: block; margin-bottom: 2px; color: #4ade80; }
+  .toast.waiting b { color: #fb923c; }
+  .toast span { color: var(--muted); font-size: 12px; }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+  #btnNotify.on { border-color: rgba(74,222,128,.5); color: #4ade80; }
+
+  /* Done branches: latest one green, older ones faded */
+  .edge.done { stroke: rgba(74,222,128,.6); }
+  .edge.wave { stroke-dasharray: 700; stroke-dashoffset: 700; animation: wave .7s ease-out forwards; }
+  @keyframes wave { to { stroke-dashoffset: 0; } }
+  .node.branch-done .card { stroke: rgba(74,222,128,.4); }
+  .node.prompt-done .card { stroke: #4ade80; stroke-width: 2; }
+  .node.branch-old, .edge.old { opacity: .38; filter: grayscale(.7); transition: opacity .2s; }
+  .node.branch-old:hover { opacity: .8; filter: none; }
+  .toggle-btn circle { fill: var(--panel-2); stroke: #475066; }
+  .toggle-btn:hover circle { stroke: var(--text); }
+  .toggle-btn text { fill: var(--text); font-size: 12px; font-weight: 700; pointer-events: none; }
+
   /* Details */
   #details { background: var(--panel); border-left: 1px solid var(--line); overflow: auto; }
   body.no-details #details { display: none; }
@@ -113,10 +145,13 @@
   <h1><span class="logo"></span>hookgraph</h1>
   <span class="conn"><span class="dot" id="connDot"></span><span id="connText">connecting …</span></span>
   <div class="stats" id="stats"></div>
+  <div class="runstate none" id="runState"><span class="dot"></span><span id="runText"></span></div>
   <div class="spacer"></div>
   <label class="toggle"><input type="checkbox" id="optTools" checked> Tool calls</label>
   <label class="toggle"><input type="checkbox" id="optGroup" checked> Group repeated tools</label>
   <label class="toggle"><input type="checkbox" id="optFollow" checked> Follow live</label>
+  <button id="btnNotify" title="Desktop notification when Claude is done or waiting">🔔 Notify</button>
+  <label class="toggle"><input type="checkbox" id="optCollapse" checked> Collapse finished</label>
   <button id="btnFit">Fit</button>
   <button id="btnClear" class="danger">Clear history</button>
 </header>
@@ -137,6 +172,7 @@
     Start a Claude Code session (hooks installed?) or play the demo:<br><br>
     <code>npm run demo</code>
   </div></div>
+  <div class="toasts" id="toasts"></div>
   <div class="legend">
     <span><i style="background:var(--prompt)"></i>Prompt</span>
     <span><i style="background:var(--skill)"></i>Skill</span>
@@ -206,6 +242,10 @@ function finish(node, ts, status = 'done') {
   }
 }
 
+function promptLabel(t) {
+  const plain = String(t || '').replace(/<([a-z-]+)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  return plain || String(t || '').replace(/<[^>]+>/g, ' ').trim() || 'Prompt';
+}
 const baseName = (p) => (p || '').split(/[\\/]/).filter(Boolean).pop();
 const shortId = (id) => (id || '').slice(0, 8);
 const clip = (t, n) => { t = String(t ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
@@ -251,7 +291,7 @@ function bindAgentId(s, agentId, agentType) {
 // ───────────────────────── Event processing ─────────────────────────
 function processEvent(ev) {
   if (ev._seq != null) { if (seenSeq.has(ev._seq)) return; seenSeq.add(ev._seq); }
-  const sid = ev.session_id || 'unbekannt';
+  const sid = ev.session_id || 'unknown';
   const s = sessions.get(sid) || newSession(sid, ev);
   const ts = ev._ts || Date.now();
   s.last = ts; s.events++;
@@ -260,13 +300,14 @@ function processEvent(ev) {
 
   switch (name) {
     case 'SessionStart':
-      s.root.status = 'running'; s.root.start = s.root.start || ts;
+      if (s.root.status !== 'running') s.root.status = 'idle';
+      s.root.start = s.root.start || ts;
       s.root.sub = `${shortId(sid)} · ${ev.source || 'start'}`;
       break;
 
     case 'UserPromptSubmit': {
       if (s.main.prompt) finish(s.main.prompt, ts);
-      const p = addChild(s, s.root, mkNode('prompt', clip(ev.prompt || 'Prompt', 60), ''), ts);
+      const p = addChild(s, s.root, mkNode('prompt', clip(promptLabel(ev.prompt), 60), ''), ts);
       p.data = { prompt: ev.prompt };
       s.main.prompt = p; s.main.anchor = p; s.main.skill = null;
       s.root.status = 'running';
@@ -339,10 +380,22 @@ function processEvent(ev) {
 }
 
 // ───────────────────────── Layout ─────────────────────────
+const KEEP_RECENT = 3;          // finished prompts that stay visible on their own
+const historyOpen = new Set();   // session ids whose older prompts are expanded
 function visibleTree(node) {
   const showTools = $('#optTools').checked;
   const group = $('#optGroup').checked;
   let kids = node.children;
+  if (node.type === 'session' && $('#optCollapse').checked && !historyOpen.has(node.data.session_id)) {
+    const done = kids.filter((c) => c.type === 'prompt' && c.status === 'done');
+    const s = sessions.get(node.data.session_id);
+    const older = done.filter((c) => c !== s?.main.prompt).slice(0, -KEEP_RECENT);
+    if (older.length >= 2) {
+      const set = new Set(older);
+      const hist = { group: true, history: true, id: 'hist' + node.id, type: 'prompt', label: `${older.length} earlier prompts`, members: older };
+      return [hist, ...kids.filter((c) => !set.has(c)).map((c) => ({ node: c, id: c.id }))];
+    }
+  }
   if (!showTools) {
     kids = kids.filter((c) => c.type !== 'tool' && c.type !== 'mcp');
   }
@@ -368,18 +421,56 @@ function layout(root) {
   const items = [];
   let nextRow = 0;
   function walk(entry, depth) {
-    const kids = entry.group ? [] : visibleTree(entry.node);
+    const folded = !entry.group && entry.node.children.length > 0 && isCollapsed(entry.node);
+    const kids = (entry.group || folded) ? [] : visibleTree(entry.node);
     const childPos = kids.map((k) => walk(k, depth + 1));
     let y;
     if (childPos.length) y = (childPos[0] + childPos[childPos.length - 1]) / 2;
     else y = nextRow++ * ROW;
-    const hiddenTools = entry.group ? 0 : (!$('#optTools').checked
+    const hiddenTools = entry.group ? 0 : folded ? descendants(entry.node).length : (!$('#optTools').checked
       ? entry.node.children.filter((c) => c.type === 'tool' || c.type === 'mcp').length : 0);
-    items.push({ entry, x: depth * COL, y, depth, kids: kids.map((k) => k.id), hiddenTools });
+    items.push({ entry, x: depth * COL, y, depth, kids: kids.map((k) => k.id), hiddenTools, folded });
     return y;
   }
   walk({ node: root, id: root.id }, 0);
   return items;
+}
+
+// ───────────────────────── Done state & collapsing ─────────────────────────
+const collapsed = new Map();   // node id -> true/false (explicit user choice)
+function promptOf(entry) {
+  let n = entry.group ? entry.members[0] : entry.node;
+  while (n && n.type !== 'prompt') n = n.parent;
+  return n;
+}
+function sessionOfNode(n) { while (n && n.parent) n = n.parent; return n && sessions.get(n.data.session_id); }
+// 'latest' = finished and still the newest prompt (green), 'old' = finished earlier (faded)
+function branchState(entry) {
+  const p = promptOf(entry);
+  if (!p || p.status !== 'done') return null;
+  const s = sessionOfNode(p);
+  if (s && s.main.prompt === p) return { p, kind: 'latest' };
+  return { p, kind: collapsed.get(p.id) === false ? 'latest' : 'old' };
+}
+function isCollapsed(node) {
+  if (collapsed.has(node.id)) return collapsed.get(node.id);
+  if (!$('#optCollapse').checked || node.type !== 'prompt' || node.status !== 'done') return false;
+  const s = sessionOfNode(node);
+  return !(s && s.main.prompt === node);
+}
+function descendants(n) { const out = []; (function w(x) { for (const c of x.children) { out.push(c); w(c); } })(n); return out; }
+function branchStats(p) {
+  const all = descendants(p);
+  return {
+    tools: all.filter((n) => n.type === 'tool' || n.type === 'mcp').length,
+    agents: all.filter((n) => n.type === 'agent').length,
+    skills: all.filter((n) => n.type === 'skill').length,
+    errors: all.filter((n) => n.status === 'error').length,
+  };
+}
+function statsText(p) {
+  const st = branchStats(p);
+  return [`${st.tools} tools`, st.agents && `${st.agents} agents`, st.skills && `${st.skills} skills`].filter(Boolean).join(' · ');
 }
 
 // ───────────────────────── Rendering ─────────────────────────
@@ -443,8 +534,12 @@ function render() {
       const x1 = it.x + NODE_W, y1 = it.y + NODE_H / 2, x2 = c.x - 4, y2 = c.y + NODE_H / 2;
       const mx = (x1 + x2) / 2;
       const running = statusOf(c.entry) === 'running';
-      const path = el('path', { d: `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`, class: 'edge' + (running ? ' running' : ''),
+      const bs = branchState(c.entry);
+      const wave = bs && bs.kind === 'latest' && Date.now() - bs.p.end < 2500;
+      const path = el('path', { d: `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`,
+        class: 'edge' + (running ? ' running' : '') + (bs ? (bs.kind === 'latest' ? ' done' : ' old') : '') + (wave ? ' wave' : ''),
         'marker-end': 'url(#arrow)' }, gEdges);
+      if (wave) path.style.animationDelay = (c.depth - 2) * 0.15 + 's';
       if (running) path.style.stroke = colorVar(c.entry);
     }
   }
@@ -455,10 +550,14 @@ function render() {
     const type = e.group ? e.type : e.node.type;
     const k = KIND[type];
     const st = statusOf(e);
-    const g = el('g', { class: `node ${st}` + (selectedKey === e.id ? ' selected' : '') + (freshKeys.has(e.group ? e.members[e.members.length-1].id : e.id) ? ' new' : ''),
+    const bs = e.history ? { p: null, kind: 'old' } : branchState(e);
+    const isDonePrompt = bs && e.node === bs.p;
+    const g = el('g', { class: `node ${st}` + (bs ? (bs.kind === 'latest' ? ' branch-done' : ' branch-old') : '')
+      + (isDonePrompt && bs.kind === 'latest' ? ' prompt-done' : '') + (selectedKey === e.id ? ' selected' : '') + (freshKeys.has(e.group ? e.members[e.members.length-1].id : e.id) ? ' new' : ''),
       transform: `translate(${it.x},${it.y})` }, gNodes);
     g.dataset.key = e.id;
 
+    if (isDonePrompt && bs.kind === 'latest') el('rect', { x: -5, y: -5, width: NODE_W + 10, height: NODE_H + 10, rx: 14, fill: '#4ade80', opacity: .16 }, g);
     if (st === 'running') el('rect', { class: 'glow', x: -4, y: -4, width: NODE_W + 8, height: NODE_H + 8, rx: 13, fill: k.color }, g);
     el('rect', { class: 'card', width: NODE_W, height: NODE_H, rx: 10 }, g);
     el('rect', { x: 0, y: 0, width: 4, height: NODE_H, rx: 2, fill: k.color }, g);
@@ -470,10 +569,12 @@ function render() {
     const label = e.group ? e.label : e.node.label;
     title.textContent = clip(label, 26);
 
-    let subText = e.group ? `${e.members.length} calls` : e.node.sub;
+    let subText = e.history ? '✓ ' + fmtDur(e.members.reduce((a, m) => a + ((m.end || 0) - (m.start || 0)), 0)) + ' total'
+      : e.group ? `${e.members.length} calls` : e.node.sub;
     const d = durOf(e);
     if (e.node && e.node.type === 'session') subText = e.node.sub;
     const sub = el('text', { class: 'sub', x: 14, y: 49 }, g);
+    if (isDonePrompt) { sub.setAttribute('fill', '#4ade80'); subText = it.folded ? '✓ ' + statsText(e.node) : '✓ Done'; }
     sub.textContent = clip([subText, e.node?.type !== 'session' ? fmtDur(d) : ''].filter(Boolean).join(' · '), (e.group || it.hiddenTools) ? 29 : 34);
 
     // status icon, top right
@@ -501,6 +602,26 @@ function render() {
       t.textContent = (e.group ? '×' : '+') + badge;
     }
 
+    if (e.history) {
+      const tg = el('g', { class: 'toggle-btn', transform: `translate(${NODE_W},${NODE_H / 2})`, style: 'cursor:pointer' }, g);
+      el('circle', { r: 9 }, tg);
+      el('text', { 'text-anchor': 'middle', y: 4 }, tg).textContent = '+';
+      tg.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      tg.addEventListener('click', (ev) => { ev.stopPropagation(); historyOpen.add(sessionOfNode(e.members[0]).id); render(); fit(); });
+    }
+    // collapse / expand toggle for nodes with children
+    if (!e.group && e.node.type !== 'session' && e.node.children.length) {
+      const tg = el('g', { class: 'toggle-btn', transform: `translate(${NODE_W},${NODE_H / 2})`, style: 'cursor:pointer' }, g);
+      el('circle', { r: 9 }, tg);
+      el('text', { 'text-anchor': 'middle', y: 4 }, tg).textContent = it.folded ? '+' : '−';
+      tg.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        collapsed.set(e.node.id, !it.folded);
+        render();
+      });
+      tg.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    }
+
     g.addEventListener('click', (ev) => { ev.stopPropagation(); select(e.id); });
   }
   freshKeys.clear();
@@ -520,7 +641,7 @@ function renderSessions() {
     const s = sessions.get(id);
     const div = document.createElement('div');
     div.className = 'session' + (id === currentSession ? ' active' : '');
-    const live = s.root.status === 'running';
+    const live = s.root.status === 'running' && !isStale(s);
     const time = new Date(s.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const day = new Date(s.start).toLocaleDateString([], { day: '2-digit', month: '2-digit' });
     const prompts = s.root.children.length;
@@ -533,9 +654,64 @@ function renderSessions() {
   }
 }
 
+const prevState = new Map();   // session id -> last run state
+const STALE_MS = 10 * 60 * 1000;
+const isStale = (s) => Date.now() - s.last > STALE_MS;
+function runStateOf(s) {
+  if (!s || !s.main.prompt) return null;
+  if (s.root.status === 'running' && isStale(s)) return 'idle';
+  if ([...s.nodes.values()].some((n) => n.status === 'waiting')) return 'waiting';
+  if (s.root.status === 'running') return 'working';
+  return 'done';
+}
+function notify(kind, s) {
+  const p = s.main.prompt;
+  const title = kind === 'done' ? '✓ Claude is done' : '⏸ Claude is waiting for you';
+  const body = `${s.root.label}` + (kind === 'done' && p && p.end ? ` · ${fmtDur(p.end - p.start)} · ${statsText(p)}` : (p?.data.notification ? ` · ${p.data.notification}` : ''));
+  const t = document.createElement('div');
+  t.className = 'toast ' + kind;
+  t.dataset.sid = s.id;
+  t.innerHTML = '<b></b><span></span>';
+  t.querySelector('b').textContent = title;
+  t.querySelector('span').textContent = body;
+  t.onclick = () => { currentSession = s.id; t.remove(); render(); fit(); };
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), 8000);
+  try {
+    if (document.hidden !== false || !document.hasFocus()) {
+      if (Notification.permission === 'granted') new Notification(title, { body });
+    }
+  } catch {}
+}
+// called for every incoming live event: detect working → done / waiting transitions
+function checkTransitions(liveSid) {
+  const s = sessions.get(liveSid);
+  if (!s) return;
+  const now = runStateOf(s), before = prevState.get(liveSid);
+  if (before === 'waiting' && now !== 'waiting')
+    document.querySelectorAll(`.toast.waiting[data-sid="${CSS.escape(liveSid)}"]`).forEach((t) => t.remove());
+  if (before && before !== now && (now === 'done' || now === 'waiting') && before !== 'done') notify(now, s);
+  prevState.set(liveSid, now);
+}
+function renderRunState(s) {
+  const state = runStateOf(s);
+  const text = { working: 'Claude is working …', done: '✓ Done', waiting: '⏸ Waiting for you', idle: 'No activity for 10+ min' }[state] || '';
+  $('#runState').className = 'runstate ' + (state || 'none');
+  $('#runText').textContent = text;
+  document.title = (state ? text + ' – ' : '') + 'hookgraph';
+  const color = { working: '#60a5fa', done: '#4ade80', waiting: '#fb923c' }[state] || '#8a91a3';
+  if (renderRunState.color === color) return;
+  renderRunState.color = color;
+  const c = document.createElement('canvas'); c.width = c.height = 32;
+  const x = c.getContext('2d'); x.fillStyle = color; x.beginPath(); x.arc(16, 16, 13, 0, Math.PI * 2); x.fill();
+  let link = document.querySelector('link[rel=icon]');
+  if (!link) { link = document.createElement('link'); link.rel = 'icon'; document.head.appendChild(link); }
+  link.href = c.toDataURL();
+}
 function renderStats() {
   const s = sessions.get(currentSession);
   const box = $('#stats');
+  renderRunState(s);
   if (!s) { box.innerHTML = ''; return; }
   const all = [...s.nodes.values()];
   const cnt = (t) => all.filter((n) => n.type === t).length;
@@ -668,6 +844,7 @@ function connect() {
       buffer = null;
       freshKeys.clear();
       currentSession = sessions.has(keep) ? keep : order[order.length - 1] || null;
+      for (const [sid, ss] of sessions) prevState.set(sid, runStateOf(ss));
       render(); fit();
       return;
     }
@@ -676,6 +853,7 @@ function connect() {
       if (buffer) { buffer.push(msg.event); return; }
       const before = sessions.has(msg.event.session_id);
       processEvent(msg.event);
+      checkTransitions(msg.event.session_id || 'unknown');
       // switch to a new session automatically while following live
       if (!before && $('#optFollow').checked) currentSession = msg.event.session_id;
       scheduleRender();
@@ -696,6 +874,18 @@ setInterval(() => {
 $('#optTools').onchange = () => { render(); fit(); };
 $('#optGroup').onchange = () => { render(); fit(); };
 $('#btnFit').onclick = fit;
+$('#optCollapse').onchange = () => { collapsed.clear(); historyOpen.clear(); render(); fit(); };
+function updateNotifyBtn() {
+  const on = 'Notification' in window && Notification.permission === 'granted';
+  $('#btnNotify').classList.toggle('on', on);
+  $('#btnNotify').textContent = on ? '🔔 Notify on' : '🔔 Notify';
+}
+$('#btnNotify').onclick = async () => {
+  if (!('Notification' in window)) return alert('This browser does not support notifications.');
+  await Notification.requestPermission();
+  updateNotifyBtn();
+};
+updateNotifyBtn();
 $('#btnClear').onclick = async () => { if (confirm('Clear the entire history?')) await fetch('/events', { method: 'DELETE' }); };
 window.addEventListener('resize', applyView);
 

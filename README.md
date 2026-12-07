@@ -9,6 +9,9 @@ hookgraph turns [Claude Code hooks](https://docs.anthropic.com/en/docs/claude-co
 ![hookgraph screenshot](docs/screenshot.png)
 
 - Running steps pulse, and edges into them flow while they run
+- **See at a glance when Claude is done:** the finished branch lights up green in a wave, the header switches between *working*, *done* and *waiting for you*, and the tab title and favicon follow along
+- Toast on finish or when Claude waits for you, plus optional desktop notifications (🔔 Notify)
+- Finished prompts fade and collapse automatically; older ones fold into one “N earlier prompts” node. Use `+`/`−` on any node to expand or collapse
 - ✓ done, ✕ failed, orange dot = Claude is waiting for you (permission prompt)
 - Repeated tools are grouped (`Read ×3`)
 - Click a node for details: input, result, duration, agent ID
